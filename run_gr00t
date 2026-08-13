@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+IMAGE="${GR00T_IMAGE:-gr00t-jaehyun:latest}"
+OUTPUT_DIR="${GR00T_OUTPUT_DIR:-/home/jaehyun/gr00t_outputs}"
+DATA_ROOT="${GR00T_DATA_ROOT:-$SCRIPT_DIR/datasets}"
+HF_CACHE_DIR="${GR00T_HF_CACHE_DIR:-$SCRIPT_DIR/.hf-cache}"
+
+required_dirs=(
+    "$DATA_ROOT/4_augment"
+    "$DATA_ROOT/5_augment"
+    "$DATA_ROOT/6_augment"
+    "$OUTPUT_DIR"
+    "$HF_CACHE_DIR"
+)
+
+for required_dir in "${required_dirs[@]}"; do
+    if [[ ! -d "$required_dir" ]]; then
+        echo "Required host directory does not exist: $required_dir" >&2
+        exit 1
+    fi
+done
+
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    echo "Docker image does not exist: $IMAGE" >&2
+    exit 1
+fi
+
+container_command=(bash)
+if (( $# > 0 )); then
+    container_command=("$@")
+fi
+
+exec docker run --rm -it \
+    --gpus all \
+    --ipc=host \
+    --ulimit memlock=-1 \
+    --ulimit stack=67108864 \
+    -v "$DATA_ROOT/4_augment:/datasets/4_augment" \
+    -v "$DATA_ROOT/5_augment:/datasets/5_augment" \
+    -v "$DATA_ROOT/6_augment:/datasets/6_augment" \
+    -v "$OUTPUT_DIR:/outputs" \
+    -v "$HF_CACHE_DIR:/root/.cache/huggingface" \
+    -e NUM_GPUS="${NUM_GPUS:-1}" \
+    -e CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}" \
+    -e USE_WANDB="${USE_WANDB:-0}" \
+    "$IMAGE" \
+    "${container_command[@]}"

@@ -377,13 +377,22 @@ def get_frames_by_indices(
     elif video_backend == "opencv":
         frames = []
         cap = cv2.VideoCapture(video_path, **video_backend_kwargs)
-        for idx in indices:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-            ret, frame = cap.read()
-            if not ret:
-                raise ValueError(f"Unable to read frame at index {idx}")
-            frames.append(frame)
-        cap.release()
+        next_frame_index = 0
+        try:
+            for idx in indices:
+                idx = int(idx)
+                # VideoCapture.read() advances to the next frame. Avoid seeking for
+                # contiguous indices because seeking compressed video can require
+                # decoding again from the preceding keyframe.
+                if idx != next_frame_index:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+                ret, frame = cap.read()
+                if not ret:
+                    raise ValueError(f"Unable to read frame at index {idx}")
+                frames.append(frame)
+                next_frame_index = idx + 1
+        finally:
+            cap.release()
         frames = np.array(frames)
         return frames
     else:

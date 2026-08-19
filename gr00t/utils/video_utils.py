@@ -375,26 +375,41 @@ def get_frames_by_indices(
     elif video_backend == "ffmpeg":
         return _extract_frames_ffmpeg(video_path, list(indices))
     elif video_backend == "opencv":
-        frames = []
+        requested_indices = [int(idx) for idx in indices]
+        if not requested_indices:
+            return np.array([])
+        if any(idx < 0 for idx in requested_indices):
+            raise ValueError(f"Frame indices must be non-negative: {requested_indices}")
+
         cap = cv2.VideoCapture(video_path, **video_backend_kwargs)
-        next_frame_index = 0
+        if not cap.isOpened():
+            cap.release()
+            raise ValueError(f"Unable to open video file: {video_path}")
+
+        # Decode in ascending order so inter-frame codecs can reuse decoder state.
+        # Seeking before every frame is especially expensive for contiguous requests,
+        # because the decoder may need to replay the same GOP for every seek.
+        unique_indices = sorted(set(requested_indices))
+        first_index = unique_indices[0]
+        if first_index > 0:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, first_index)
+
+        frames_by_index = {}
+        current_index = first_index
         try:
-            for idx in indices:
-                idx = int(idx)
-                # VideoCapture.read() advances to the next frame. Avoid seeking for
-                # contiguous indices because seeking compressed video can require
-                # decoding again from the preceding keyframe.
-                if idx != next_frame_index:
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-                ret, frame = cap.read()
-                if not ret:
-                    raise ValueError(f"Unable to read frame at index {idx}")
-                frames.append(frame)
-                next_frame_index = idx + 1
+            for target_index in unique_indices:
+                while current_index <= target_index:
+                    ret, frame = cap.read()
+                    if not ret:
+                        raise ValueError(f"Unable to read frame at index {current_index}")
+                    if current_index == target_index:
+                        frames_by_index[target_index] = frame
+                    current_index += 1
         finally:
             cap.release()
-        frames = np.array(frames)
-        return frames
+
+        # Preserve the caller's order and duplicate indices.
+        return np.array([frames_by_index[idx] for idx in requested_indices])
     else:
         raise NotImplementedError
 

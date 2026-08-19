@@ -22,8 +22,9 @@ preventing FFmpeg shared library conflicts and simulator crashes.
 import subprocess
 import sys
 import textwrap
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
+import cv2
 import numpy as np
 import pytest
 
@@ -141,42 +142,52 @@ class TestDecordLazyImport:
 
 
 class TestOpenCVSequentialDecode:
-    """Verify contiguous OpenCV reads do not seek for every frame."""
+    """OpenCV should keep decoder state instead of seeking before every frame."""
 
     @staticmethod
-    def _mock_capture():
+    def _mock_capture(num_frames=8):
         capture = MagicMock()
-        capture.read.side_effect = [
-            (True, np.full((2, 2, 3), value, dtype=np.uint8)) for value in range(5)
-        ]
+        capture.isOpened.return_value = True
+        cursor = 0
+
+        def set_position(_property, index):
+            nonlocal cursor
+            cursor = int(index)
+            return True
+
+        def read_frame():
+            nonlocal cursor
+            if cursor >= num_frames:
+                return False, None
+            frame = np.full((2, 2, 3), cursor, dtype=np.uint8)
+            cursor += 1
+            return True, frame
+
+        capture.set.side_effect = set_position
+        capture.read.side_effect = read_frame
         return capture
 
-    def test_contiguous_indices_are_read_without_seeking(self):
+    def test_contiguous_indices_do_not_seek(self):
         from gr00t.utils.video_utils import get_frames_by_indices
 
         capture = self._mock_capture()
         with patch("gr00t.utils.video_utils.cv2.VideoCapture", return_value=capture):
-            frames = get_frames_by_indices("dummy.mp4", [0, 1, 2], video_backend="opencv")
+            result = get_frames_by_indices("dummy.mp4", [0, 1, 2, 3], video_backend="opencv")
 
         capture.set.assert_not_called()
-        assert capture.read.call_count == 3
-        capture.release.assert_called_once_with()
-        assert frames.shape == (3, 2, 2, 3)
+        assert capture.read.call_count == 4
+        np.testing.assert_array_equal(result[:, 0, 0, 0], [0, 1, 2, 3])
 
-    def test_only_noncontiguous_indices_seek(self):
-        from gr00t.utils.video_utils import cv2, get_frames_by_indices
+    def test_sparse_unsorted_duplicate_indices_preserve_order(self):
+        from gr00t.utils.video_utils import get_frames_by_indices
 
         capture = self._mock_capture()
         with patch("gr00t.utils.video_utils.cv2.VideoCapture", return_value=capture):
-            get_frames_by_indices("dummy.mp4", [2, 3, 7, 7, 8], video_backend="opencv")
+            result = get_frames_by_indices("dummy.mp4", [3, 1, 3], video_backend="opencv")
 
-        assert capture.set.call_args_list == [
-            call(cv2.CAP_PROP_POS_FRAMES, 2),
-            call(cv2.CAP_PROP_POS_FRAMES, 7),
-            call(cv2.CAP_PROP_POS_FRAMES, 7),
-        ]
-        assert capture.read.call_count == 5
-        capture.release.assert_called_once_with()
+        capture.set.assert_called_once_with(cv2.CAP_PROP_POS_FRAMES, 1)
+        assert capture.read.call_count == 3
+        np.testing.assert_array_equal(result[:, 0, 0, 0], [3, 1, 3])
 
 
 class TestDefaultVideoBackendConfig:
